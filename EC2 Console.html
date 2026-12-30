@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>EC2 Console</title>
+<meta name="claude:search" content="A demo console for EC2-style cloud servers. Launch, start, stop and terminate instances, browse machine images, edit security group rules and attach or detach volumes, using sample data. A compact table-based dashboard.">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#eef1f4;--panel:#fff;--ink:#17232f;--mute:#5b6b7a;--line:#d3dbe3;--accent:#1d5fd1;--on:#fff;--ok:#187a4b;--warn:#9a6200;--bad:#b3362c;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#101922;--panel:#17232f;--ink:#e6edf3;--mute:#9aabbb;--line:#2c3d4e;--accent:#7aa9ff;--on:#0e1c33;--ok:#5ccf94;--warn:#e5ae52;--bad:#ff8b7f}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#101922;--panel:#17232f;--ink:#e6edf3;--mute:#9aabbb;--line:#2c3d4e;--accent:#7aa9ff;--on:#0e1c33;--ok:#5ccf94;--warn:#e5ae52;--bad:#ff8b7f}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 'IBM Plex Sans',system-ui,sans-serif}
+main{max-width:1000px;margin:auto;padding:16px}
+h1{font-size:22px;margin:0}h2{font-size:16px;margin:0 0 8px}
+header,.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+nav{display:flex;gap:4px;margin:14px 0;border-bottom:1px solid var(--line);overflow-x:auto}
+nav a{padding:8px 12px;color:var(--mute);text-decoration:none;white-space:nowrap;border-bottom:3px solid transparent}
+nav a.on{color:var(--ink);border-color:var(--accent);font-weight:600}
+section{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px;margin-bottom:12px}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line)}th{color:var(--mute);font-weight:500}
+code{font:12.5px 'IBM Plex Mono',monospace}
+button,input,select{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:5px 10px}
+button{cursor:pointer}button.go{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:600}
+button.bad{color:var(--bad)}button.link{border:0;padding:0;color:var(--accent);background:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.s{font-weight:500}.s:before{content:"● "}
+.running,.available,.in-use{color:var(--ok)}.pending,.stopping,.shutting-down{color:var(--warn)}.stopped,.terminated{color:var(--mute)}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;align-items:end}
+label{display:grid;gap:3px;color:var(--mute)}
+.note{color:var(--warn)}
+</style></head><body><main>
+<header><h1>EC2 Console <small style="font-size:13px;color:var(--mute)">ap-south-1, sample data</small></h1><button class="go" data-a="new">Launch instance</button></header>
+<nav id="nav"></nav><div id="view"></div>
+</main>
+<script>
+const amis=[{amiId:'ami-ubuntu24',name:'Ubuntu Server 24.04 LTS',os:'Ubuntu',arch:'x86_64',root:'/dev/sda1',size:8},
+{amiId:'ami-al2023',name:'Amazon Linux 2023',os:'Amazon Linux',arch:'x86_64',root:'/dev/xvda',size:8},
+{amiId:'ami-win2022',name:'Windows Server 2022',os:'Windows',arch:'x86_64',root:'/dev/sda1',size:30}];
+const inst=[{id:'i-001',name:'MyServer',amiId:'ami-ubuntu24',type:'t3.micro',state:'running',vpc:'vpc-001',subnet:'subnet-001',key:'myserver-key',eni:'eni-001',priv:'10.0.1.25',pub:'3.25.149.25'}];
+const sgs=[{id:'sg-001',iid:'i-001',name:'MyServer-SG',in:[['tcp',22,'49.36.0.0/16'],['tcp',80,'0.0.0.0/0'],['tcp',443,'0.0.0.0/0']]}];
+const vols=[{id:'vol-001',iid:'i-001',dev:'/dev/sda1',type:'gp3',size:8,state:'in-use',root:true},{id:'vol-002',iid:null,dev:null,type:'gp3',size:20,state:'available',root:false}];
+let sel=null,creating=false,confirmId=null,n=2,msg='';
+const tabs={instances:'Instances',amis:'AMIs','security-groups':'Security groups',volumes:'Volumes'};
+const e=v=>String(v??'—').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const badge=s=>`<span class="s ${s}">${s}</span>`;
+const btn=(a,id,t,c='')=>`<button class="${c}" data-a="${a}" data-id="${id}">${t}</button>`;
+const table=(h,r)=>`<div class="scroll"><table><tr>${h.map(x=>`<th>${x}</th>`).join('')}</tr>${r.map(x=>`<tr>${x.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table></div>`;
+const opts=a=>a.map(([v,t])=>`<option value="${v}">${e(t)}</option>`).join('');
+const code=v=>`<code>${e(v)}</code>`;
+const tab=()=>tabs[location.hash.slice(1)]?location.hash.slice(1):'instances';
+
+function launchForm(){return `<section><h2>Launch instance</h2><form id="launch">
+<label>Name<input name="name" required maxlength="255"></label>
+<label>AMI<select name="ami">${opts(amis.map(a=>[a.amiId,a.name]))}</select></label>
+<label>Instance type<select name="type">${opts(['t3.micro','t2.micro','t3.small','t3.medium'].map(x=>[x,x]))}</select></label>
+<label>Key pair<input name="key" value="myserver-key" required></label>
+<label>Root volume (GiB)<input name="size" type="number" min="8" max="16384" value="30" required></label>
+<label>SSH allowed from<input name="cidr" placeholder="203.0.113.7/32" pattern="(\\d{1,3}\\.){3}\\d{1,3}/\\d{1,2}"></label>
+<button class="go">Launch</button><button type="button" data-a="cancel">Cancel</button></form></section>`}
+
+function views(){return{
+instances(){let h=table(['Name','Instance ID','State','Type','Public IP','Actions'],inst.map(i=>[btn('sel',i.id,e(i.name),'link'),code(i.id),badge(i.state),i.type,code(i.pub),
+i.state==='running'?btn('stop',i.id,'Stop'):i.state==='stopped'?btn('start',i.id,'Start'):''
+]));
+const i=inst.find(x=>x.id===sel);
+if(i){const g=sgs.filter(x=>x.iid===i.id),v=vols.filter(x=>x.iid===i.id);
+h+=`<hr style="border-color:var(--line)"><div class="row"><h2>${e(i.name)}</h2>${i.state==='running'||i.state==='stopped'?btn('term',i.id,confirmId===i.id?'Confirm: terminate and delete root volume':'Terminate','bad'):''}</div>`+
+table(['Field','Value'],[['AMI',i.amiId],['VPC',i.vpc],['Subnet',i.subnet],['Network interface',i.eni],['Private IP',i.priv],['Key pair',i.key],['Security groups',g.map(x=>x.name).join(', ')||'None'],['Volumes',v.map(x=>x.id+' ('+x.size+' GiB)').join(', ')||'None']].map(([k,x])=>[k,code(x)]))}
+return `<section>${h}</section>`},
+amis(){return `<section>${table(['Name','AMI ID','OS','Architecture','Image size'],amis.map(a=>[a.name,code(a.amiId),a.os,a.arch,a.size+' GiB']))}</section>`},
+'security-groups'(){return sgs.map(g=>`<section><h2>${e(g.name)} <code>${g.id} on ${g.iid}</code></h2>${table(['Protocol','Port','Source',''],g.in.map((r,k)=>[r[0],r[1],code(r[2])+(r[1]==22&&r[2]==='0.0.0.0/0'?' <span class="note">SSH open to everyone</span>':''),btn('rm',g.id+':'+k,'Remove','bad')]))}
+<form class="rule" data-id="${g.id}" style="margin-top:10px"><label>Inbound TCP port<input name="port" type="number" min="1" max="65535" required></label><label>Source CIDR<input name="cidr" required pattern="(\\d{1,3}\\.){3}\\d{1,3}/\\d{1,2}" placeholder="203.0.113.7/32"></label><button>Add rule</button></form><p>Outbound: all traffic allowed.</p></section>`).join('')||'<section>Launch an instance to create a security group.</section>'},
+volumes(){const live=inst.filter(i=>i.state==='running'||i.state==='stopped');
+return `<section>${table(['Volume ID','Size','Type','State','Attached to','Action'],vols.map(v=>[code(v.id),v.size+' GiB',v.type,badge(v.state),v.iid?code(v.iid+' '+v.dev):'—',
+v.iid?(v.root?'Root volume':btn('detach',v.id,'Detach')):live.length?`<select id="to-${v.id}" aria-label="Instance">${opts(live.map(i=>[i.id,i.name+' '+i.id]))}</select> ${btn('attach',v.id,'Attach')}`:'No instance available']))}<p>${btn('vol','','Create 20 GiB volume')}</p></section>`}}}
+
+function render(){
+document.getElementById('nav').innerHTML=Object.entries(tabs).map(([k,t])=>`<a href="#${k}" class="${k===tab()?'on':''}">${t}</a>`).join('');
+document.getElementById('view').innerHTML=(msg?`<p class="note" role="status">${e(msg)}</p>`:'')+(creating?launchForm():'')+views()[tab()]();}
+
+function move(i,via,end){i.state=via;render();setTimeout(()=>{i.state=end;render()},1500)}
+
+document.addEventListener('click',ev=>{const b=ev.target.closest('[data-a]');if(!b)return;const{a,id}=b.dataset,i=inst.find(x=>x.id===id),v=vols.find(x=>x.id===id);msg='';
+if(a!=='term')confirmId=null;
+if(a==='new')creating=true;
+if(a==='cancel')creating=false;
+if(a==='sel')sel=id;
+if(a==='stop'){i.pub=null;return move(i,'stopping','stopped')}
+if(a==='start'){i.pub='3.25.150.'+(++n);return move(i,'pending','running')}
+if(a==='term'){if(confirmId!==id)confirmId=id;else{confirmId=null;i.pub=null;
+for(let k=vols.length;k--;){const x=vols[k];if(x.iid!==id)continue;if(x.root)vols.splice(k,1);else Object.assign(x,{iid:null,dev:null,state:'available'})}
+return move(i,'shutting-down','terminated')}}
+if(a==='rm'){const[g,k]=id.split(':');sgs.find(x=>x.id===g).in.splice(+k,1)}
+if(a==='detach')Object.assign(v,{iid:null,dev:null,state:'available'});
+if(a==='attach'){const to=document.getElementById('to-'+id).value,used=vols.filter(x=>x.iid===to).map(x=>x.dev),dev=[...'fghijklmnop'].map(c=>'/dev/sd'+c).find(d=>!used.includes(d));
+if(dev)Object.assign(v,{iid:to,dev,state:'in-use'});else msg='No free device name on that instance.'}
+if(a==='vol')vols.push({id:'vol-00'+(++n),iid:null,dev:null,type:'gp3',size:20,state:'available',root:false});
+render()});
+
+document.addEventListener('submit',ev=>{ev.preventDefault();const f=ev.target,d=Object.fromEntries(new FormData(f));msg='';
+if(f.id==='launch'){const a=amis.find(x=>x.amiId===d.ami);
+if(+d.size<a.size){msg=`${a.name} needs at least ${a.size} GiB.`;return render()}
+const k=String(++n).padStart(3,'0'),i={id:'i-'+k,name:d.name,amiId:a.amiId,type:d.type,vpc:'vpc-001',subnet:'subnet-001',key:d.key,eni:'eni-'+k,priv:'10.0.1.'+(30+n),pub:'3.25.150.'+n};
+inst.push(i);sgs.push({id:'sg-'+k,iid:i.id,name:d.name+'-SG',in:d.cidr?[['tcp',22,d.cidr]]:[]});
+vols.push({id:'vol-'+k,iid:i.id,dev:a.root,type:'gp3',size:+d.size,state:'in-use',root:true});
+creating=false;sel=i.id;location.hash='instances';return move(i,'pending','running')}
+sgs.find(x=>x.id===f.dataset.id).in.push(['tcp',+d.port,d.cidr]);render()});
+addEventListener('hashchange',render);render();
+</script></body></html>
